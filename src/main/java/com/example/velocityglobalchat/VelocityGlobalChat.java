@@ -21,7 +21,7 @@ import java.nio.file.Path;
 @Plugin(
         id = "crosschat",
         name = "Crosschat",
-        version = "1.3.6",
+        version = "1.3.8",
         description = "Global cross-server chat for Velocity",
         authors = {"Ethan0892"}
 )
@@ -56,6 +56,7 @@ public class VelocityGlobalChat {
 
             LuckPermsHook luckPermsHook = new LuckPermsHook(server, logger);
             server.getChannelRegistrar().register(METADATA_CHANNEL);
+            server.getChannelRegistrar().register(GlobalChatListener.SUPPRESS_CHANNEL);
             server.getEventManager().register(this, new Object() {
                 @Subscribe
                 public void onMetadata(PluginMessageEvent event) {

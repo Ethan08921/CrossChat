@@ -5,18 +5,24 @@ import com.velocitypowered.api.event.PostOrder;
 import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.ServerConnection;
+import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
 import java.util.regex.Pattern;
+import java.nio.ByteBuffer;
+import java.util.UUID;
 
 /**
- * Listens for chat events on the proxy and broadcasts a formatted message
- * to all players on participating servers, denying the original event so
- * the backend never receives the packet and cannot echo it locally.
+ * Listens for proxy chat events and broadcasts formatted messages without
+ * cancelling signed chat packets, which modern Minecraft clients reject.
  */
 public class GlobalChatListener {
+
+    static final MinecraftChannelIdentifier SUPPRESS_CHANNEL =
+            MinecraftChannelIdentifier.from("crosschat:suppress");
 
     /**
      * Detects common MiniMessage tag patterns such as {@code <red>}, {@code </bold>},
@@ -50,12 +56,9 @@ public class GlobalChatListener {
 
         Player player = event.getPlayer();
 
-        // Resolve current backend server
-        String serverName = player.getCurrentServer()
-                .map(conn -> conn.getServerInfo().getName())
-                .orElse(null);
-
-        if (serverName == null) return;
+        ServerConnection currentServer = player.getCurrentServer().orElse(null);
+        if (currentServer == null) return;
+        String serverName = currentServer.getServerInfo().getName();
 
         // Check sender's server is included in the configured list
         if (!config.getServers().isEmpty()
@@ -71,18 +74,30 @@ public class GlobalChatListener {
 
         Component formatted = buildComponent(displayName, player.getUsername(), prefix, suffix, group, message);
 
-        broadcast(formatted);
+        boolean backendEchoSuppressed = currentServer.sendPluginMessage(
+                SUPPRESS_CHANNEL, suppressionPayload(player.getUniqueId()));
+        broadcast(formatted, player.getUniqueId(), serverName, backendEchoSuppressed);
 
-        // Deny the event so Velocity does NOT forward the chat packet to the backend.
-        // This prevents the backend from echoing the message locally (which would cause
-        // players to see the message twice — once from the proxy broadcast above and once
-        // from the backend's local chat event).
-        //
-        // ChatResult.denied() is safe on Velocity 3.3+ / Minecraft 1.19.3+: the proxy
-        // simply swallows the packet without any client-visible warning or disconnect.
-        // The earlier concern about disconnects only applied to Minecraft 1.19.1–1.19.2
-        // strict-signing enforcement, which was relaxed in 1.19.3.
-        event.setResult(PlayerChatEvent.ChatResult.denied());
+        // Forward as unsigned chat; denying a signed chat packet disconnects the sender.
+        event.setResult(forwardingResult(message));
+    }
+
+    static PlayerChatEvent.ChatResult forwardingResult(String message) {
+        return PlayerChatEvent.ChatResult.message(message);
+    }
+
+    static byte[] suppressionPayload(UUID playerId) {
+        return ByteBuffer.allocate(16)
+                .putLong(playerId.getMostSignificantBits())
+                .putLong(playerId.getLeastSignificantBits())
+                .array();
+    }
+
+    static boolean shouldBroadcastTo(String recipientServer, UUID recipientId,
+                                     String senderServer, UUID senderId,
+                                     boolean backendEchoSuppressed) {
+        if (senderId.equals(recipientId)) return false;
+        return backendEchoSuppressed || !senderServer.equalsIgnoreCase(recipientServer);
     }
 
     // -------------------------------------------------------------------------
@@ -139,7 +154,7 @@ public class GlobalChatListener {
      */
     static Component deserialize(String text) {
         if (text.isEmpty()) return Component.empty();
-        if (!MINI_MESSAGE_TAG.matcher(text).find()) {
+        if (!MINI_MESSAGE_TAG.matcher(text).find() && !containsLegacyHexColor(text)) {
             return LEGACY.deserialize(text);
         }
 
@@ -167,7 +182,7 @@ public class GlobalChatListener {
                     }
                     mm.append(tag);
                     activeLegacy = tag;
-                    i++;
+                    i += legacyCodeLength(text, i) - 1;
                     continue;
                 }
             }
@@ -217,8 +232,42 @@ public class GlobalChatListener {
         return MINI_MESSAGE.deserialize(mm.toString());
     }
 
+    private static boolean containsLegacyHexColor(String text) {
+        for (int i = 0; i + 1 < text.length(); i++) {
+            if (text.charAt(i) == '&' && legacyToMiniMessageTag(text, i) != null
+                    && legacyCodeLength(text, i) > 2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int legacyCodeLength(String text, int index) {
+        return switch (Character.toLowerCase(text.charAt(index + 1))) {
+            case '#' -> 8;
+            case 'x' -> 14;
+            default -> 2;
+        };
+    }
+
     private static String legacyToMiniMessageTag(String text, int index) {
         char code = Character.toLowerCase(text.charAt(index + 1));
+        if (code == '#' && index + 8 <= text.length()
+                && isHex(text, index + 2, 6)) {
+            return "<#" + text.substring(index + 2, index + 8) + ">";
+        }
+        if (code == 'x' && index + 14 <= text.length()) {
+            StringBuilder hex = new StringBuilder(6);
+            for (int digit = 0; digit < 6; digit++) {
+                int digitIndex = index + 2 + digit * 2;
+                if (text.charAt(digitIndex) != '&'
+                        || !isHex(text, digitIndex + 1, 1)) {
+                    return null;
+                }
+                hex.append(text.charAt(digitIndex + 1));
+            }
+            return "<#" + hex + ">";
+        }
         return switch (code) {
             case '0' -> "<black>";
             case '1' -> "<dark_blue>";
@@ -246,7 +295,15 @@ public class GlobalChatListener {
         };
     }
 
+    private static boolean isHex(String text, int index, int length) {
+        for (int i = index; i < index + length; i++) {
+            if (Character.digit(text.charAt(i), 16) < 0) return false;
+        }
+        return true;
+    }
+
     private static String closeLegacyTag(String tag) {
+        if (tag.startsWith("<#")) return "</" + tag.substring(1);
         return switch (tag) {
             case "<black>" -> "</black>";
             case "<dark_blue>" -> "</dark_blue>";
@@ -278,29 +335,30 @@ public class GlobalChatListener {
     // -------------------------------------------------------------------------
 
     /**
-     * Sends the component to every eligible player, including the sender.
-     *
-     * <p>SignedVelocity (required companion proxy plugin) handles the Minecraft
-     * 1.19+ chat-signing handshake so that {@link PlayerChatEvent.ChatResult#denied()}
-     * properly acknowledges the packet to the client. This suppresses the
-     * client-side optimistic render, meaning the sender receives exactly one
-     * message — the formatted broadcast sent here.</p>
+        * Sends the component to eligible players other than the sender. The sender
+        * sees the client's optimistic local chat render; if the backend companion
+        * is unavailable, the source server's normal chat is left untouched.
      *
      * <p>Recipients are filtered so only players on servers in the configured
      * {@code servers} list receive the message; an empty list means all
      * servers.</p>
      */
-    private void broadcast(Component component) {
+    private void broadcast(Component component, UUID senderId, String senderServer,
+                          boolean backendEchoSuppressed) {
         for (Player p : server.getAllPlayers()) {
+            String recipientServer = p.getCurrentServer()
+                    .map(conn -> conn.getServerInfo().getName())
+                    .orElse(null);
+            if (recipientServer == null || !shouldBroadcastTo(recipientServer,
+                    p.getUniqueId(), senderServer, senderId, backendEchoSuppressed)) {
+                continue;
+            }
             if (config.getServers().isEmpty()) {
                 p.sendMessage(component);
             } else {
-                p.getCurrentServer().ifPresent(conn -> {
-                    if (config.getServers().contains(
-                            conn.getServerInfo().getName().toLowerCase())) {
-                        p.sendMessage(component);
-                    }
-                });
+                if (config.getServers().contains(recipientServer.toLowerCase())) {
+                    p.sendMessage(component);
+                }
             }
         }
     }

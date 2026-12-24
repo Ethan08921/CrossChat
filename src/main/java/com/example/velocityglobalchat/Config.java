@@ -124,7 +124,7 @@ public class Config {
                 "#   {group}   — LuckPerms primary group (empty if LuckPerms is absent)\n" +
                 "#   {message} — the chat message (always rendered as plain text)\n" +
                 "#\n" +
-                "# Use & colour codes (legacy) OR MiniMessage tags (<red>, <bold>, etc.).\n" +
+                "# Use & colour codes (including &#RRGGBB or &x&R&R&G&G&B&B) OR MiniMessage tags.\n" +
                 "# Do NOT mix both styles in the same format string.\n" +
                 "format: \"&8[&b{server}&8] &7{prefix}{player}&f: {message}\"\n" +
                 "\n" +

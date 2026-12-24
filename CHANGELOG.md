@@ -5,6 +5,27 @@ All notable changes to VelocityGlobalChat will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.8] — 2026-11-03
+
+### Fixed
+- Fixed legacy hex colors not being parsed in chat formats, including both `&#RRGGBB` and `&x&R&R&G&G&B&B` codes, and supported mixing them with other legacy color codes.
+
+### Changed
+- Updated the proxy version to `1.3.8`.
+- Documented both supported legacy hex color formats.
+
+## [1.3.7] — 2026-09-27
+
+### Fixed
+- Fixed players being disconnected because Velocity cannot deny signed chat messages. CrossChat now forwards the message unsigned.
+- Restored the `crosschat:suppress` signal for the Paper/Purpur companion. If the companion is unavailable, CrossChat leaves the source server's local chat alone and broadcasts only to other participating servers, avoiding a duplicate proxy broadcast on the source server.
+- The sender is excluded from the proxy broadcast to avoid duplicating the client's optimistic local chat render.
+- SignedVelocity is no longer required for CrossChat's chat handling.
+
+### Changed
+- Updated the proxy version to `1.3.7`.
+- Documented the Paper unsigned-chat setting and companion behavior for source-server formatting and local echo suppression.
+
 ## [1.3.6] — 2026-09-14
 
 ### Fixed
@@ -124,7 +145,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Maven build with Velocity annotation-processor-generated `velocity-plugin.json`
 - Compatible with Java 17+ and Velocity 3.x
 
-[Unreleased]: https://github.com/Ethan0892/CrossChat/compare/v1.3.6...HEAD
+[Unreleased]: https://github.com/Ethan0892/CrossChat/compare/v1.3.8...HEAD
+[1.3.8]: https://github.com/Ethan0892/CrossChat/compare/v1.3.7...v1.3.8
+[1.3.7]: https://github.com/Ethan0892/CrossChat/compare/v1.3.6...v1.3.7
 [1.3.6]: https://github.com/Ethan0892/CrossChat/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/Ethan0892/CrossChat/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/Ethan0892/CrossChat/compare/v1.3.3...v1.3.4
