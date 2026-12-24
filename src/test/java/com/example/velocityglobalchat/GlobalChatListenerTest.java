@@ -1,11 +1,17 @@
 package com.example.velocityglobalchat;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -14,13 +20,56 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GlobalChatListenerTest {
 
-    @Test
-    void forwardingResultPreservesMessageWithoutDenyingSignedChat() {
-        String message = "hello";
-        var result = GlobalChatListener.forwardingResult(message);
+    /** Flattens a component into one entry per character: the character and its effective style. */
+    private static List<String> styled(Component component) {
+        List<String> out = new ArrayList<>();
+        collect(component, Style.empty(), out);
+        return out;
+    }
 
-        assertTrue(result.isAllowed());
-        assertEquals(message, result.getMessage().orElseThrow());
+    private static void collect(Component component, Style inherited, List<String> out) {
+        Style style = component.style().merge(inherited, Style.Merge.Strategy.IF_ABSENT_ON_TARGET);
+        if (component instanceof TextComponent text) {
+            for (char ch : text.content().toCharArray()) {
+                out.add(ch + "|" + style.color()
+                        + "|" + (style.decoration(TextDecoration.BOLD) == TextDecoration.State.TRUE));
+            }
+        }
+        component.children().forEach(child -> collect(child, style, out));
+    }
+
+    private static String plain(Component component) {
+        return PlainTextComponentSerializer.plainText().serialize(component);
+    }
+
+    @Test
+    void spaceBeforeMiniMessageTagIsKept() {
+        assertEquals("Player fencraft",
+                plain(GlobalChatListener.deserialize("&7Player <red>fencraft</red>")));
+    }
+
+    @Test
+    void legacyDecorationKeepsColorWhenMixedWithMiniMessage() {
+        Component parsed = GlobalChatListener.deserialize("&a&lSMP<red>!</red>");
+
+        assertEquals(
+                styled(Component.text()
+                        .append(Component.text("SMP", NamedTextColor.GREEN, TextDecoration.BOLD))
+                        .append(Component.text("!", NamedTextColor.RED))
+                        .build()),
+                styled(parsed));
+    }
+
+    @Test
+    void sectionSignColorsFromPlaceholderApiAreSupported() {
+        Component parsed = GlobalChatListener.deserialize("\u00a7a[VIP]<bold>x</bold>");
+
+        assertEquals(
+                styled(Component.text()
+                        .append(Component.text("[VIP]", NamedTextColor.GREEN))
+                        .append(Component.text("x").decorate(TextDecoration.BOLD))
+                        .build()),
+                styled(parsed));
     }
 
     @Test
@@ -34,22 +83,31 @@ class GlobalChatListenerTest {
 
     @Test
     void sourceServerIsNotProxyBroadcastWhenCompanionIsUnavailable() {
-        UUID senderId = UUID.randomUUID();
-
-        assertFalse(GlobalChatListener.shouldBroadcastTo(
-                "survival", UUID.randomUUID(), "Survival", senderId, false));
-        assertTrue(GlobalChatListener.shouldBroadcastTo(
-                "lobby", UUID.randomUUID(), "Survival", senderId, false));
-        assertFalse(GlobalChatListener.shouldBroadcastTo(
-                "lobby", senderId, "Survival", senderId, true));
+        assertFalse(GlobalChatListener.shouldBroadcastTo("survival", "Survival", false));
+        assertTrue(GlobalChatListener.shouldBroadcastTo("lobby", "Survival", false));
     }
 
     @Test
     void sourceServerIsProxyBroadcastWhenCompanionSuppressesEcho() {
-        assertTrue(GlobalChatListener.shouldBroadcastTo(
-                "Survival", UUID.randomUUID(), "survival", UUID.randomUUID(), true));
+        assertTrue(GlobalChatListener.shouldBroadcastTo("Survival", "survival", true));
     }
 
+    @Test
+    void messageTakesTheStyleAroundItsPlaceholder() {
+        for (String format : List.of("&7{message}", "<gray>{message}</gray>")) {
+            assertEquals(
+                    styled(Component.text("hi", NamedTextColor.GRAY)),
+                    styled(GlobalChatListener.render(format, "", "", "", "", "", "hi")));
+        }
+    }
+
+    @Test
+    void messageIsNeverParsedForFormatting() {
+        Component parsed = GlobalChatListener.render(
+                "<gray>{player}: {message}</gray>", "", "Steve", "", "", "", "<red>&ax {player}");
+
+        assertEquals("Steve: <red>&ax {player}", plain(parsed));
+    }
     @Test
     void mixedLegacyAndMiniMessageFormattingShouldBlendWithoutLosingColors() {
         Component parsed = GlobalChatListener.deserialize("&8[&bHub&8] &7Player <red>fencraft</red>");
@@ -59,7 +117,7 @@ class GlobalChatListenerTest {
                         .append(Component.text("[", NamedTextColor.DARK_GRAY))
                         .append(Component.text("Hub", NamedTextColor.AQUA))
                         .append(Component.text("] ", NamedTextColor.DARK_GRAY))
-                        .append(Component.text("Player", NamedTextColor.GRAY))
+                        .append(Component.text("Player ", NamedTextColor.GRAY))
                         .append(Component.text("fencraft", NamedTextColor.RED))
                         .build(),
                 parsed

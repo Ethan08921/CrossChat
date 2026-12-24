@@ -1,6 +1,6 @@
 # Crosschat
 
-A Velocity 3.x proxy plugin named `Crosschat` that routes chat from every backend server into a single global channel, visible to all connected players in real time.
+A Velocity 4.x proxy plugin named `Crosschat` that routes chat from every backend server into a single global channel, visible to all connected players in real time.
 
 ---
 
@@ -11,9 +11,9 @@ A Velocity 3.x proxy plugin named `Crosschat` that routes chat from every backen
 - **`&` legacy codes and MiniMessage** — auto-detected, including both legacy hex color formats
 - **LuckPerms integration** — optional; prefixes, suffixes, and primary groups are available as placeholders
 - **PlaceholderAPI suffix support** — the optional backend companion resolves placeholders inside LuckPerms suffixes before forwarding them to the proxy
-- **Signed-chat safe** — chat is forwarded unsigned rather than cancelled, preventing Velocity protocol-state disconnects
+- **Signed-chat safe** — the proxy never cancels or modifies chat, preventing Velocity protocol-state disconnects
 - **Server filter** — choose which servers participate; exclude lobby-only or mini-game servers
-- **Toggle on/off** without restarting — flip `enabled: false` and restart the proxy
+- **Toggle on/off** — set `enabled: false` and restart the proxy
 
 ---
 
@@ -21,35 +21,39 @@ A Velocity 3.x proxy plugin named `Crosschat` that routes chat from every backen
 
 | Requirement | Version |
 |---|---|
-| Java | 17 or later |
-| Velocity | 3.4.0 or newer 3.x |
+| Java | 25 or later |
+| Velocity | 4.x (built against 4.4.1) |
 | LuckPerms *(optional)* | 5.x |
-| PlaceholderAPI *(optional, backend)* | 2.11.6+ |
-| Paper/Purpur companion *(recommended)* | 1.19.1+ |
+| PlaceholderAPI *(optional, backend)* | 2.12.3+ |
+| Paper/Purpur companion *(recommended)* | 26.1+ |
+
+Velocity 3.x / Java 17 servers should use version 1.3.8.
 
 ---
 
 ## Installation
 
-1. Download `Crosschat-1.3.8.jar` from [Releases](../../releases)
+1. Download `Crosschat-2.0.0.jar` from [Releases](../../releases)
 2. Drop it into your Velocity `plugins/` folder
 3. Restart the proxy — `plugins/Crosschat/config.yml` is created automatically
-4. On Paper backends, enable Velocity forwarding and set `proxies.velocity.enforce-secure-profiles: false` in `config/paper-global.yml` so Paper accepts the unsigned forwarded chat.
-5. For formatted chat on the source server without local echo, install the `CrossChatBackend` companion from the release on each Paper/Purpur backend. Without it, source-server chat uses the backend's normal format; other participating servers still receive CrossChat broadcasts.
-6. To resolve backend PlaceholderAPI values in suffixes, install the companion with PlaceholderAPI and the relevant expansion
+4. Configure [Velocity player information forwarding](https://docs.papermc.io/velocity/player-information-forwarding/) for your backends.
+5. For formatted chat on the source server, install the `CrossChatBackend` companion from the same release on each Paper/Purpur backend. Without it, source-server chat uses the backend's normal format; other participating servers still receive CrossChat broadcasts. The proxy detects the companion about a second after a player joins a backend.
+6. To resolve backend PlaceholderAPI values in suffixes, install the companion with PlaceholderAPI, LuckPerms and the relevant expansion
 7. Edit the config to taste, then restart again
 
 ---
 
 ## Building from source
 
-Requirements: **Java 17+**, **Maven 3.6+**
+Requirements: **JDK 25+**, **Maven 3.9+**
 
 ```bash
 git clone https://github.com/Ethan0892/CrossChat.git
 cd CrossChat
 mvn clean package
-# → target/Crosschat-1.3.8.jar
+# → target/Crosschat-2.0.0.jar
+mvn -f backend/pom.xml clean package
+# → backend/target/crosschatbackend-2.0.0.jar
 ```
 
 ---
@@ -100,8 +104,8 @@ servers:
 2. The handler resolves the player's current backend server via `player.getCurrentServer()`
 3. The format string is rendered using the Adventure API (legacy or MiniMessage)
 4. The component is broadcast to all players whose current server is in the configured `servers` list
-5. The message is forwarded unsigned instead of being denied, so signed-chat clients are not disconnected
-6. If the Paper/Purpur companion accepts the suppression signal, the proxy prevents a local echo and formats the source-server broadcast too. Otherwise it leaves source-server chat to the backend and broadcasts only to other participating servers.
+5. The chat event is left untouched, so the backend receives the original message. Chat already denied by another plugin is not broadcast.
+6. If the sender's backend has the Paper/Purpur companion, the proxy asks it to suppress its local copy and broadcasts to the source server too. Otherwise it leaves source-server chat to the backend and broadcasts only to other participating servers.
 
 ---
 
@@ -110,11 +114,12 @@ servers:
 ```
 src/main/java/com/example/velocityglobalchat/
 ├── VelocityGlobalChat.java    — @Plugin entry point, initialisation
+├── CompanionTracker.java      — backend companion detection and plugin channels
 ├── Config.java                — config.yml loader/writer
 ├── GlobalChatListener.java    — PlayerChatEvent handler, formatting, broadcast
 └── LuckPermsHook.java         — optional LuckPerms prefix integration
 src/main/resources/
-└── config.yml                 — default config (documentation copy)
+└── config.yml                 — default config, written on first start
 pom.xml
 ```
 

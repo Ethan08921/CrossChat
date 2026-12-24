@@ -10,48 +10,21 @@ import net.luckperms.api.model.user.User;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 
 /**
- * Companion backend plugin for VelocityGlobalChat.
+ * Companion backend plugin for Crosschat.
  *
- * <p>When the Velocity proxy broadcasts a global chat message it also sends a
- * plugin message ({@code crosschat:suppress}) to the backend server containing
- * the sender's UUID.  This plugin listens for those messages and marks the UUID
- * for suppression so that when Paper processes the forwarded unsigned chat
- * packet the local display is silently cancelled.</p>
+ * <p>It publishes each player's resolved suffix to the proxy, which also tells the
+ * proxy that this server has the companion. Before forwarding a chat message the
+ * proxy then sends {@code crosschat:suppress} with the sender's UUID, and the
+ * local copy of that message is cancelled in favour of the proxy's broadcast.</p>
  *
- * <h3>Required backend configuration</h3>
- * In {@code config/paper-global.yml} set:
- * <pre>
- * proxies:
- *   velocity:
- *     enabled: true
- *     ...
- * unsupported-settings:
- *   allow-permanent-block-break-exploits: false   # unrelated, leave default
- * misc:
- *   chat-threads:
- *     ...
- * </pre>
- * Also ensure {@code enforce-secure-profiles: false} is set so that the
- * unsigned (signature-stripped) message forwarded by Velocity is accepted:
- * <pre>
- * # paper-global.yml
- * proxies:
- *   velocity:
- *     enabled: true
- *     enforce-secure-profiles: false
- * </pre>
- *
- * Without {@code enforce-secure-profiles: false}, Paper will reject the
- * unsigned forwarded message and players will see a "Chat message delivery
- * failed" warning — the global broadcast still works, but the backend won't
- * echo the message locally regardless.
+ * <p>Requires Velocity player information forwarding to be configured.</p>
  */
 public class CrossChatBackend extends JavaPlugin {
 
@@ -63,11 +36,10 @@ public class CrossChatBackend extends JavaPlugin {
     private static final String METADATA_CHANNEL = "crosschat:metadata";
 
     /**
-     * UUIDs of players whose next incoming chat event should be suppressed.
-     * Entries are added by the plugin-message handler and removed (consumed)
-     * by the chat listener on first use — each suppression is one-shot.
+     * Number of upcoming chat events to suppress per player. A count, because a
+     * second message can be announced before the first one's event has fired.
      */
-    final Set<UUID> pendingSuppressions = ConcurrentHashMap.newKeySet();
+    final Map<UUID, Integer> pendingSuppressions = new ConcurrentHashMap<>();
 
     @Override
     public void onEnable() {
@@ -92,15 +64,17 @@ public class CrossChatBackend extends JavaPlugin {
                 getServer().getPluginManager().isPluginEnabled("PlaceholderAPI");
 
         for (Player player : Bukkit.getOnlinePlayers()) {
-            String suffix = "";
+            // Left null without LuckPerms data so the proxy keeps using its own suffix.
+            String suffix = null;
             if (luckPerms != null) {
                 User user = luckPerms.getUserManager().getUser(player.getUniqueId());
-                if (user != null && user.getCachedData().getMetaData().getSuffix() != null) {
-                    suffix = user.getCachedData().getMetaData().getSuffix();
+                if (user != null) {
+                    String value = user.getCachedData().getMetaData().getSuffix();
+                    suffix = value != null ? value : "";
+                    if (placeholderApiEnabled) {
+                        suffix = PlaceholderAPI.setPlaceholders(player, suffix);
+                    }
                 }
-            }
-            if (placeholderApiEnabled) {
-                suffix = PlaceholderAPI.setPlaceholders(player, suffix);
             }
 
             try {
@@ -108,7 +82,7 @@ public class CrossChatBackend extends JavaPlugin {
                 DataOutputStream output = new DataOutputStream(bytes);
                 output.writeLong(player.getUniqueId().getMostSignificantBits());
                 output.writeLong(player.getUniqueId().getLeastSignificantBits());
-                output.writeUTF(suffix);
+                if (suffix != null) output.writeUTF(suffix);
                 player.sendPluginMessage(this, METADATA_CHANNEL, bytes.toByteArray());
             } catch (Exception e) {
                 getLogger().warning("Failed to publish metadata for " + player.getName());
@@ -138,7 +112,7 @@ public class CrossChatBackend extends JavaPlugin {
         try {
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
             UUID uuid = new UUID(in.readLong(), in.readLong());
-            pendingSuppressions.add(uuid);
+            pendingSuppressions.merge(uuid, 1, Integer::sum);
         } catch (Exception e) {
             getLogger().warning("Failed to read suppress message: " + e.getMessage());
         }

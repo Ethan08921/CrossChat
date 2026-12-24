@@ -1,7 +1,6 @@
 package com.example.velocityglobalchat;
 
 import com.velocitypowered.api.event.Subscribe;
-import com.velocitypowered.api.event.PostOrder;
 import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
@@ -11,13 +10,18 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
-import java.util.regex.Pattern;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Listens for proxy chat events and broadcasts formatted messages without
- * cancelling signed chat packets, which modern Minecraft clients reject.
+ * cancelling or modifying them, as Velocity disconnects signed-chat clients
+ * when a plugin does either.
  */
 public class GlobalChatListener {
 
@@ -32,6 +36,12 @@ public class GlobalChatListener {
     private static final Pattern MINI_MESSAGE_TAG =
             Pattern.compile("<[!/]?[a-zA-Z#][a-zA-Z0-9_:#.-]*(?::[^>]*)?>", Pattern.CASE_INSENSITIVE);
 
+    /** Stands in for {message} while the format is parsed; a Unicode noncharacter. */
+    private static final String MESSAGE_MARKER = "\uFDD0";
+
+    private static final Set<String> DECORATION_TAGS = Set.of(
+            "<bold>", "<italic>", "<underlined>", "<strikethrough>", "<obfuscated>");
+
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
     private static final LegacyComponentSerializer LEGACY =
             LegacyComponentSerializer.legacyAmpersand();
@@ -39,20 +49,24 @@ public class GlobalChatListener {
     private final ProxyServer server;
     private final Config config;
     private final LuckPermsHook luckPerms;
+    private final CompanionTracker companions;
 
-    public GlobalChatListener(ProxyServer server, Config config, LuckPermsHook luckPerms) {
-        this.server   = server;
-        this.config   = config;
-        this.luckPerms = luckPerms;
+    public GlobalChatListener(ProxyServer server, Config config, LuckPermsHook luckPerms,
+                              CompanionTracker companions) {
+        this.server     = server;
+        this.config     = config;
+        this.luckPerms  = luckPerms;
+        this.companions = companions;
     }
 
     // -------------------------------------------------------------------------
     // Event handler
     // -------------------------------------------------------------------------
 
-    @Subscribe(order = PostOrder.LAST)
+    // Runs last so that mutes and message filters have already had their say.
+    @Subscribe(priority = Short.MIN_VALUE + 1)
     public void onPlayerChat(PlayerChatEvent event) {
-        if (!config.isEnabled()) return;
+        if (!config.isEnabled() || !event.getResult().isAllowed()) return;
 
         Player player = event.getPlayer();
 
@@ -61,29 +75,26 @@ public class GlobalChatListener {
         String serverName = currentServer.getServerInfo().getName();
 
         // Check sender's server is included in the configured list
-        if (!config.getServers().isEmpty()
-                && !config.getServers().contains(serverName.toLowerCase())) {
-            return;
-        }
+        if (!isParticipating(serverName)) return;
 
-        String prefix      = luckPerms.getPrefix(player);
-        String suffix      = luckPerms.getSuffix(player);
-        String group       = luckPerms.getGroup(player);
-        String message     = event.getMessage();
-        String displayName = config.getDisplayName(serverName);
+        Component formatted = render(
+                config.getFormat(),
+                config.getDisplayName(serverName),
+                player.getUsername(),
+                luckPerms.getPrefix(player),
+                luckPerms.getSuffix(player),
+                luckPerms.getGroup(player),
+                event.getResult().getMessage().orElse(event.getMessage()));
 
-        Component formatted = buildComponent(displayName, player.getUsername(), prefix, suffix, group, message);
-
-        boolean backendEchoSuppressed = currentServer.sendPluginMessage(
-                SUPPRESS_CHANNEL, suppressionPayload(player.getUniqueId()));
-        broadcast(formatted, player.getUniqueId(), serverName, backendEchoSuppressed);
-
-        // Forward as unsigned chat; denying a signed chat packet disconnects the sender.
-        event.setResult(forwardingResult(message));
+        boolean backendEchoSuppressed = companions.isActive(player.getUniqueId(), currentServer)
+                && currentServer.sendPluginMessage(
+                        SUPPRESS_CHANNEL, suppressionPayload(player.getUniqueId()));
+        broadcast(formatted, serverName, backendEchoSuppressed);
     }
 
-    static PlayerChatEvent.ChatResult forwardingResult(String message) {
-        return PlayerChatEvent.ChatResult.message(message);
+    private boolean isParticipating(String serverName) {
+        return config.getServers().isEmpty()
+                || config.getServers().contains(serverName.toLowerCase(Locale.ROOT));
     }
 
     static byte[] suppressionPayload(UUID playerId) {
@@ -93,10 +104,10 @@ public class GlobalChatListener {
                 .array();
     }
 
-    static boolean shouldBroadcastTo(String recipientServer, UUID recipientId,
-                                     String senderServer, UUID senderId,
+    static boolean shouldBroadcastTo(String recipientServer, String senderServer,
                                      boolean backendEchoSuppressed) {
-        if (senderId.equals(recipientId)) return false;
+        // Without suppression the backend already shows its own chat to everyone on it,
+        // including the sender. With suppression nobody there sees it, so send to all.
         return backendEchoSuppressed || !senderServer.equalsIgnoreCase(recipientServer);
     }
 
@@ -107,30 +118,19 @@ public class GlobalChatListener {
     /**
      * Builds the final Adventure Component.
      *
-     * <p>The format string is split at {@code {message}} so the player's message
-     * content is always inserted as a plain-text Component — this prevents
-     * players from injecting colour codes or MiniMessage tags into the chat
-     * format and impersonating prefixes or formatting other players' names.</p>
+     * <p>{@code {message}} is swapped for a marker while the format is parsed and
+     * replaced afterwards, so the player's message is always plain text (no colour
+     * or MiniMessage injection) yet takes the style surrounding the placeholder.</p>
      */
-    private Component buildComponent(String serverName, String playerName,
-                                     String prefix, String suffix, String group, String message) {
-        String format = config.getFormat();
+    static Component render(String format, String serverName, String playerName,
+                            String prefix, String suffix, String group, String message) {
+        String template = format.contains("{message}") ? format : format + "{message}";
+        String text = applyPlaceholders(template.replace("{message}", MESSAGE_MARKER),
+                serverName, playerName, prefix, suffix, group);
 
-        // Split at the {message} placeholder (max 2 parts)
-        String[] parts = format.split("\\{message\\}", 2);
-
-        String prefixPart = applyPlaceholders(parts[0], serverName, playerName, prefix, suffix, group);
-        String suffixPart = parts.length > 1
-            ? applyPlaceholders(parts[1], serverName, playerName, prefix, suffix, group)
-                : "";
-
-        Component prefixComp  = deserialize(prefixPart);
-        Component messageComp = Component.text(message);   // always plain — no injection
-        Component suffixComp  = suffixPart.isEmpty()
-                ? Component.empty()
-                : deserialize(suffixPart);
-
-        return prefixComp.append(messageComp).append(suffixComp);
+        return deserialize(text).replaceText(builder -> builder
+                .matchLiteral(MESSAGE_MARKER)
+                .replacement(Component.text(message)));
     }
 
     private static String applyPlaceholders(String text, String serverName,
@@ -154,12 +154,14 @@ public class GlobalChatListener {
      */
     static Component deserialize(String text) {
         if (text.isEmpty()) return Component.empty();
+        // PlaceholderAPI returns section-sign codes, which MiniMessage rejects.
+        text = text.replace('\u00a7', '&');
         if (!MINI_MESSAGE_TAG.matcher(text).find() && !containsLegacyHexColor(text)) {
             return LEGACY.deserialize(text);
         }
 
         StringBuilder mm = new StringBuilder(text.length() * 2);
-        String activeLegacy = null;
+        Deque<String> activeLegacy = new ArrayDeque<>();
 
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
@@ -167,42 +169,12 @@ public class GlobalChatListener {
             if (ch == '&' && i + 1 < text.length()) {
                 String tag = legacyToMiniMessageTag(text, i);
                 if (tag != null) {
-                    if ("<reset>".equals(tag)) {
-                        if (activeLegacy != null) {
-                            mm.append(closeLegacyTag(activeLegacy));
-                            activeLegacy = null;
-                        }
-                        mm.append("<reset>");
-                        i++;
-                        continue;
-                    }
-                    if (activeLegacy != null && !activeLegacy.equals(tag)) {
-                        mm.append(closeLegacyTag(activeLegacy));
-                        activeLegacy = null;
-                    }
+                    // As in legacy chat, decorations stack while colours and reset clear.
+                    if (!DECORATION_TAGS.contains(tag)) closeLegacyTags(mm, activeLegacy);
                     mm.append(tag);
-                    activeLegacy = tag;
+                    if (!"<reset>".equals(tag)) activeLegacy.push(tag);
                     i += legacyCodeLength(text, i) - 1;
                     continue;
-                }
-            }
-
-            if (activeLegacy != null && ch == ' ') {
-                int next = i + 1;
-                while (next < text.length() && Character.isWhitespace(text.charAt(next))) {
-                    next++;
-                }
-                if (next < text.length() && text.charAt(next) == '<') {
-                    int end = text.indexOf('>', next);
-                    if (end > next) {
-                        String token = text.substring(next, end + 1);
-                        if (MINI_MESSAGE_TAG.matcher(token).matches()) {
-                            mm.append(closeLegacyTag(activeLegacy));
-                            activeLegacy = null;
-                            i = next - 1;
-                            continue;
-                        }
-                    }
                 }
             }
 
@@ -211,10 +183,7 @@ public class GlobalChatListener {
                 if (end > i) {
                     String token = text.substring(i, end + 1);
                     if (MINI_MESSAGE_TAG.matcher(token).matches()) {
-                        if (activeLegacy != null) {
-                            mm.append(closeLegacyTag(activeLegacy));
-                            activeLegacy = null;
-                        }
+                        closeLegacyTags(mm, activeLegacy);
                         mm.append(token);
                         i = end;
                         continue;
@@ -225,9 +194,7 @@ public class GlobalChatListener {
             mm.append(ch);
         }
 
-        if (activeLegacy != null) {
-            mm.append(closeLegacyTag(activeLegacy));
-        }
+        closeLegacyTags(mm, activeLegacy);
 
         return MINI_MESSAGE.deserialize(mm.toString());
     }
@@ -302,32 +269,10 @@ public class GlobalChatListener {
         return true;
     }
 
-    private static String closeLegacyTag(String tag) {
-        if (tag.startsWith("<#")) return "</" + tag.substring(1);
-        return switch (tag) {
-            case "<black>" -> "</black>";
-            case "<dark_blue>" -> "</dark_blue>";
-            case "<dark_green>" -> "</dark_green>";
-            case "<dark_aqua>" -> "</dark_aqua>";
-            case "<dark_red>" -> "</dark_red>";
-            case "<dark_purple>" -> "</dark_purple>";
-            case "<gold>" -> "</gold>";
-            case "<gray>" -> "</gray>";
-            case "<dark_gray>" -> "</dark_gray>";
-            case "<blue>" -> "</blue>";
-            case "<green>" -> "</green>";
-            case "<aqua>" -> "</aqua>";
-            case "<red>" -> "</red>";
-            case "<light_purple>" -> "</light_purple>";
-            case "<yellow>" -> "</yellow>";
-            case "<white>" -> "</white>";
-            case "<obfuscated>" -> "</obfuscated>";
-            case "<bold>" -> "</bold>";
-            case "<strikethrough>" -> "</strikethrough>";
-            case "<underlined>" -> "</underlined>";
-            case "<italic>" -> "</italic>";
-            default -> "";
-        };
+    private static void closeLegacyTags(StringBuilder mm, Deque<String> active) {
+        while (!active.isEmpty()) {
+            mm.append("</").append(active.pop().substring(1));
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -335,30 +280,18 @@ public class GlobalChatListener {
     // -------------------------------------------------------------------------
 
     /**
-        * Sends the component to eligible players other than the sender. The sender
-        * sees the client's optimistic local chat render; if the backend companion
-        * is unavailable, the source server's normal chat is left untouched.
-     *
-     * <p>Recipients are filtered so only players on servers in the configured
-     * {@code servers} list receive the message; an empty list means all
-     * servers.</p>
+     * Sends the component to players on participating servers; an empty
+     * {@code servers} list means all servers.
      */
-    private void broadcast(Component component, UUID senderId, String senderServer,
-                          boolean backendEchoSuppressed) {
+    private void broadcast(Component component, String senderServer,
+                           boolean backendEchoSuppressed) {
         for (Player p : server.getAllPlayers()) {
             String recipientServer = p.getCurrentServer()
                     .map(conn -> conn.getServerInfo().getName())
                     .orElse(null);
-            if (recipientServer == null || !shouldBroadcastTo(recipientServer,
-                    p.getUniqueId(), senderServer, senderId, backendEchoSuppressed)) {
-                continue;
-            }
-            if (config.getServers().isEmpty()) {
+            if (recipientServer != null && isParticipating(recipientServer)
+                    && shouldBroadcastTo(recipientServer, senderServer, backendEchoSuppressed)) {
                 p.sendMessage(component);
-            } else {
-                if (config.getServers().contains(recipientServer.toLowerCase())) {
-                    p.sendMessage(component);
-                }
             }
         }
     }

@@ -50,8 +50,13 @@ public class LuckPermsHook {
         return getMetaValue(player, "suffix");
     }
 
+    /** Sets the suffix resolved by the backend, or with {@code null} reverts to the proxy's. */
     public void setResolvedSuffix(Player player, String suffix) {
-        resolvedSuffixes.put(player.getUniqueId(), suffix != null ? suffix : "");
+        if (suffix == null) {
+            resolvedSuffixes.remove(player.getUniqueId());
+        } else {
+            resolvedSuffixes.put(player.getUniqueId(), suffix);
+        }
     }
 
     public void clearResolvedSuffix(java.util.UUID uuid) {
@@ -66,6 +71,11 @@ public class LuckPermsHook {
     }
 
     private String getMetaValue(Player player, String type) {
+        // Checked first: the backend can supply a suffix even without LuckPerms on the proxy.
+        if ("suffix".equals(type)) {
+            String resolved = resolvedSuffixes.get(player.getUniqueId());
+            if (resolved != null) return resolved;
+        }
         if (luckPerms == null) return "";
 
         User user = luckPerms.getUserManager().getUser(player.getUniqueId());
@@ -74,10 +84,6 @@ public class LuckPermsHook {
         String value = "prefix".equals(type)
                 ? user.getCachedData().getMetaData().getPrefix()
                 : user.getCachedData().getMetaData().getSuffix();
-        if ("suffix".equals(type)) {
-            String resolved = resolvedSuffixes.get(player.getUniqueId());
-            if (resolved != null) return resolved;
-        }
         return value != null ? value : "";
     }
 

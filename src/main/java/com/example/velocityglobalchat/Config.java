@@ -1,12 +1,16 @@
 package com.example.velocityglobalchat;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Minimal YAML-like config parser. Supports:
@@ -23,7 +27,11 @@ import java.util.Set;
 public class Config {
 
     private static final String DEFAULT_FORMAT =
-            "&8[&b{server}&8] &7{prefix}{player}&f: {message}";
+            "&8[&b{server}&8] &7{prefix}{player}{suffix}&f: {message}";
+
+    private static final Pattern QUOTED_SCALAR =
+            Pattern.compile("^([\"'])(.*?)\\1(?:\\s+#.*)?$");
+    private static final Pattern INLINE_COMMENT = Pattern.compile("(?:^|\\s+)#.*$");
 
     private String format  = DEFAULT_FORMAT;
     private boolean enabled = true;
@@ -31,11 +39,10 @@ public class Config {
     private final Map<String, String> serverDisplayNames = new LinkedHashMap<>();
 
     public Config(Path configPath) throws IOException {
-        if (Files.exists(configPath)) {
-            load(Files.readAllLines(configPath));
-        } else {
+        if (!Files.exists(configPath)) {
             writeDefaults(configPath);
         }
+        load(Files.readAllLines(configPath));
     }
 
     // -------------------------------------------------------------------------
@@ -58,11 +65,10 @@ public class Config {
             }
 
             if (line.startsWith("format:")) {
-                format = stripQuotes(line.substring("format:".length()).trim());
+                format = scalar(line.substring("format:".length()));
 
             } else if (line.startsWith("enabled:")) {
-                enabled = Boolean.parseBoolean(
-                        stripQuotes(line.substring("enabled:".length()).trim()));
+                enabled = Boolean.parseBoolean(scalar(line.substring("enabled:".length())));
 
             } else if (line.startsWith("servers:")) {
                 inServersList = true;
@@ -72,7 +78,7 @@ public class Config {
 
                 if (stripped.startsWith("- ")) {
                     // Legacy list format — display defaults to name uppercased
-                    String name = stripQuotes(stripped.substring(2).trim()).toLowerCase();
+                    String name = scalar(stripped.substring(2)).toLowerCase();
                     if (!name.isEmpty()) {
                         serverDisplayNames.put(name, name.toUpperCase());
                     }
@@ -81,7 +87,7 @@ public class Config {
                     int colonIdx = stripped.indexOf(':');
                     if (colonIdx > 0) {
                         String key = stripped.substring(0, colonIdx).trim().toLowerCase();
-                        String val = stripQuotes(stripped.substring(colonIdx + 1).trim());
+                        String val = scalar(stripped.substring(colonIdx + 1));
                         if (!key.isEmpty()) {
                             // If value is blank, fall back to uppercased key
                             serverDisplayNames.put(key,
@@ -93,16 +99,13 @@ public class Config {
         }
     }
 
-    /** Strips surrounding single or double quotes from a YAML scalar value. */
-    private static String stripQuotes(String value) {
-        if (value.length() >= 2) {
-            char first = value.charAt(0);
-            char last  = value.charAt(value.length() - 1);
-            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
-                return value.substring(1, value.length() - 1);
-            }
-        }
-        return value;
+    /** Returns a YAML scalar without its surrounding quotes or trailing comment. */
+    private static String scalar(String raw) {
+        String value = raw.trim();
+        Matcher quoted = QUOTED_SCALAR.matcher(value);
+        return quoted.matches()
+                ? quoted.group(2)
+                : INLINE_COMMENT.matcher(value).replaceFirst("");
     }
 
     // -------------------------------------------------------------------------
@@ -110,38 +113,9 @@ public class Config {
     // -------------------------------------------------------------------------
 
     private static void writeDefaults(Path configPath) throws IOException {
-        String defaultConfig =
-                "# Crosschat configuration\n" +
-                "\n" +
-                "# Enable or disable the plugin entirely\n" +
-                "enabled: true\n" +
-                "\n" +
-                "# Chat format. Supported placeholders:\n" +
-                "#   {server}  — name of the backend server the sender is on\n" +
-                "#   {player}  — sender's username\n" +
-                "#   {prefix}  — LuckPerms prefix (empty if LuckPerms is absent)\n" +
-                "#   {suffix}  — LuckPerms suffix (empty if LuckPerms is absent)\n" +
-                "#   {group}   — LuckPerms primary group (empty if LuckPerms is absent)\n" +
-                "#   {message} — the chat message (always rendered as plain text)\n" +
-                "#\n" +
-                "# Use & colour codes (including &#RRGGBB or &x&R&R&G&G&B&B) OR MiniMessage tags.\n" +
-                "# Do NOT mix both styles in the same format string.\n" +
-                "format: \"&8[&b{server}&8] &7{prefix}{player}&f: {message}\"\n" +
-                "\n" +
-                "# Servers that participate in global chat.\n" +
-                "# Format: servername: \"Display Text\"\n" +
-                "#   The key must match the server name in velocity.toml (case-insensitive).\n" +
-                "#   The value is the text substituted for {server} in the format string.\n" +
-                "#   Use the same colour style (&-codes or MiniMessage) as your format.\n" +
-                "# Players on servers NOT listed here neither see nor send global messages.\n" +
-                "# Leave the block empty (no entries) to include ALL servers; {server}\n" +
-                "# will then show the raw server name uppercased.\n" +
-                "servers:\n" +
-                "  hub: \"&bHUB\"\n" +
-                "  survival: \"&aSURVIVAL\"\n" +
-                "  farming: \"&eFARMING\"\n";
-
-        Files.writeString(configPath, defaultConfig);
+        try (InputStream defaults = Config.class.getResourceAsStream("/config.yml")) {
+            Files.copy(Objects.requireNonNull(defaults, "Bundled config.yml is missing"), configPath);
+        }
     }
 
     // -------------------------------------------------------------------------

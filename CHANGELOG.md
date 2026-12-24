@@ -5,6 +5,32 @@ All notable changes to VelocityGlobalChat will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] — 2026-12-24
+
+### Changed
+- **Breaking:** the proxy plugin now requires Velocity 4.x and Java 25 (built against Velocity 4.4.1). Velocity 3.x users should stay on 1.3.8.
+- **Breaking:** the backend companion now requires Paper/Purpur 26.1 or later (built against 26.3) and Java 25.
+- Update both the proxy and companion jars together.
+- A format colour or style around `{message}` now applies to the message; for example `&7{message}` shows it in grey. Message content is still never parsed.
+- Updated LuckPerms API to 5.5, PlaceholderAPI to 2.12.3, JUnit to 6.1.3 and the Maven plugins and GitHub Actions to their latest releases.
+
+### Security
+- Clients could send `crosschat:metadata` to set any player's chat suffix, or `crosschat:suppress` to hide another player's backend chat. Both channels are no longer relayed, and only backend servers can set metadata.
+
+### Fixed
+- Source-server players saw messages twice without the companion: the proxy assumed it was installed. It is now detected from the metadata it publishes.
+- Senders did not see their own message when the companion suppressed the backend copy.
+- Chat muted or filtered by another proxy plugin is no longer re-allowed and broadcast.
+- Section-sign (`§`) colour codes, as returned by PlaceholderAPI, no longer crash chat handling in MiniMessage formats.
+- Mixed legacy/MiniMessage formats no longer drop spaces before tags, or lose the colour when a decoration follows it (`&a&l`).
+- The first start now applies the generated config instead of running without it until a restart, and that config includes `{suffix}`.
+- Trailing `# comments` are no longer read as part of config values (`enabled: true # note` disabled the plugin).
+- LuckPerms now loads before CrossChat, and backend suffixes work when LuckPerms is not on the proxy.
+- A backend without LuckPerms no longer blanks the proxy's suffix, and a suffix no longer carries over after switching servers.
+- Quickly repeated messages are all suppressed on the backend.
+- GitHub release notes were always empty.
+- Removed the incorrect `enforce-secure-profiles` setup step: chat is forwarded to the backend unchanged, still signed.
+
 ## [1.3.8] — 2026-11-03
 
 ### Fixed
@@ -145,7 +171,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Maven build with Velocity annotation-processor-generated `velocity-plugin.json`
 - Compatible with Java 17+ and Velocity 3.x
 
-[Unreleased]: https://github.com/Ethan0892/CrossChat/compare/v1.3.8...HEAD
+[Unreleased]: https://github.com/Ethan0892/CrossChat/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Ethan0892/CrossChat/compare/v1.3.8...v2.0.0
 [1.3.8]: https://github.com/Ethan0892/CrossChat/compare/v1.3.7...v1.3.8
 [1.3.7]: https://github.com/Ethan0892/CrossChat/compare/v1.3.6...v1.3.7
 [1.3.6]: https://github.com/Ethan0892/CrossChat/compare/v1.3.5...v1.3.6
